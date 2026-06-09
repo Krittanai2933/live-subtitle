@@ -3,7 +3,7 @@ require('dotenv').config();
 const path = require('path');
 const http = require('http');
 const express = require('express');
-const { WebSocketServer } = require('ws');
+const { WebSocketServer, WebSocket } = require('ws');
 const { createClient, LiveTranscriptionEvents } = require('@deepgram/sdk');
 
 const PORT = process.env.PORT || 3100;
@@ -15,6 +15,10 @@ const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
 const MYMEMORY_EMAIL = process.env.MYMEMORY_EMAIL || '';
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-haiku-4-5-20251001';
+
+// โหมดถอดเสียง: 'deepgram' (STT แยก + แปลทีหลัง) หรือ 'gemini-live' (Gemini ฟัง+แปลในตัว)
+const STT_MODE = process.env.STT_MODE || 'deepgram';
+const GEMINI_LIVE_MODEL = process.env.GEMINI_LIVE_MODEL || 'gemini-3.1-flash-live-preview';
 
 // เลือกผู้ให้บริการแปลอัตโนมัติตามคีย์ที่ใส่ (สั่งทับด้วย TRANSLATE_PROVIDER ได้)
 // ลำดับ: Gemini (ฟรี+ดี) > Claude > Google > MyMemory (ฟรี ไม่ต้องคีย์)
@@ -29,10 +33,14 @@ const TRANSLATE_PROVIDER =
 const LLM_PROVIDERS = new Set(['gemini', 'claude']);
 const PROVIDER_IS_LLM = LLM_PROVIDERS.has(TRANSLATE_PROVIDER);
 
-if (!DEEPGRAM_API_KEY) {
-  console.warn('[warn] DEEPGRAM_API_KEY ยังไม่ได้ตั้งค่า — การถอดเสียงจะไม่ทำงาน (ดู README)');
+if (STT_MODE === 'gemini-live') {
+  console.log(`[info] โหมดถอดเสียง: gemini-live (${GEMINI_LIVE_MODEL}) — Gemini ฟัง+แปลในตัว`);
+  if (!GEMINI_API_KEY) console.warn('[warn] โหมด gemini-live ต้องมี GEMINI_API_KEY');
+} else {
+  console.log('[info] โหมดถอดเสียง: deepgram');
+  if (!DEEPGRAM_API_KEY) console.warn('[warn] DEEPGRAM_API_KEY ยังไม่ได้ตั้งค่า — การถอดเสียงจะไม่ทำงาน (ดู README)');
+  console.log(`[info] ผู้ให้บริการแปล: ${TRANSLATE_PROVIDER}${TRANSLATE_PROVIDER === 'mymemory' ? ' (ฟรี ไม่ต้องคีย์)' : ''}`);
 }
-console.log(`[info] ผู้ให้บริการแปล: ${TRANSLATE_PROVIDER}${TRANSLATE_PROVIDER === 'mymemory' ? ' (ฟรี ไม่ต้องคีย์)' : ''}`);
 
 const app = express();
 app.use(express.static(path.join(__dirname, 'public')));
@@ -40,9 +48,11 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.get('/healthz', (_req, res) => {
   res.json({
     ok: true,
+    sttMode: STT_MODE,
     deepgram: Boolean(DEEPGRAM_API_KEY),
+    gemini: Boolean(GEMINI_API_KEY),
     translate: true, // ใช้ MyMemory ฟรีได้เสมอแม้ไม่มีคีย์
-    translateProvider: TRANSLATE_PROVIDER,
+    translateProvider: STT_MODE === 'gemini-live' ? 'gemini-live (in-engine)' : TRANSLATE_PROVIDER,
   });
 });
 
@@ -166,31 +176,21 @@ async function translateText(text, source, target) {
   }
 }
 
-wss.on('connection', (client) => {
-  console.log('[ws] client connected');
-
-  let dg = null;            // Deepgram live connection
-  let keepAlive = null;     // interval สำหรับกัน Deepgram ตัดการเชื่อมต่อ
+// ============================================================
+//  Engine: Deepgram (STT สตรีม) + แปลด้วย provider ที่เลือก
+// ============================================================
+function createDeepgramEngine({ send, sourceLang, targetLang }) {
+  let dg = null;
+  let keepAlive = null;
   let started = false;
-  let sourceLang = 'th';
-  let targetLang = 'en';
-
-  // throttle การแปลของ interim result เพื่อไม่ให้ยิง Google ถี่เกินไป
-  let lastInterimAt = 0;
+  let lastInterimAt = 0;   // throttle การแปล interim
   let interimSeq = 0;
 
-  function send(obj) {
-    if (client.readyState === client.OPEN) {
-      client.send(JSON.stringify(obj));
-    }
-  }
-
-  function startDeepgram() {
+  function start() {
     if (!deepgram) {
       send({ type: 'error', message: 'เซิร์ฟเวอร์ยังไม่ได้ตั้งค่า DEEPGRAM_API_KEY' });
       return;
     }
-
     dg = deepgram.listen.live({
       model: 'nova-2',
       language: sourceLang,
@@ -207,37 +207,25 @@ wss.on('connection', (client) => {
       console.log(`[dg] open (source=${sourceLang} -> target=${targetLang})`);
       started = true;
       send({ type: 'status', state: 'listening' });
-      keepAlive = setInterval(() => {
-        try { dg.keepAlive(); } catch (_) {}
-      }, 8000);
+      keepAlive = setInterval(() => { try { dg.keepAlive(); } catch (_) {} }, 8000);
     });
 
     dg.on(LiveTranscriptionEvents.Transcript, async (data) => {
-      const alt = data?.channel?.alternatives?.[0];
-      const text = alt?.transcript?.trim();
+      const text = data?.channel?.alternatives?.[0]?.transcript?.trim();
       if (!text) return;
 
-      const isFinal = data.is_final === true;
-
-      if (isFinal) {
-        // ถอดเสียงนิ่งแล้ว -> แปลแบบเต็มความถูกต้อง
+      if (data.is_final === true) {
         const translation = await translateText(text, sourceLang, targetLang);
         send({ type: 'final', original: text, translation, source: sourceLang, target: targetLang });
       } else {
-        // interim: ส่งต้นฉบับขึ้นจอทันทีให้รู้สึกเร็ว
         send({ type: 'interim', original: text, translation: null });
-        // provider ที่เป็น LLM: ไม่แปล interim (ช้า/เปลืองโทเคน) รอแปลตอน final
-        if (PROVIDER_IS_LLM) return;
-        // provider แบบ API เร็ว: แปล interim แบบ throttle ให้เห็นคำแปลสด
+        if (PROVIDER_IS_LLM) return; // LLM แปลแค่ตอน final
         const now = Date.now();
         if (now - lastInterimAt > 700) {
           lastInterimAt = now;
           const seq = ++interimSeq;
           const translation = await translateText(text, sourceLang, targetLang);
-          // ส่งเฉพาะถ้ายังเป็น interim ล่าสุด (กันคำแปลเก่ามาทับ)
-          if (seq === interimSeq && translation) {
-            send({ type: 'interim', original: text, translation });
-          }
+          if (seq === interimSeq && translation) send({ type: 'interim', original: text, translation });
         }
       }
     });
@@ -254,45 +242,166 @@ wss.on('connection', (client) => {
     });
   }
 
-  function stopDeepgram() {
+  function sendAudio(buf) {
+    if (dg && started) { try { dg.send(buf); } catch (_) {} }
+  }
+
+  function stop() {
     if (keepAlive) { clearInterval(keepAlive); keepAlive = null; }
-    if (dg) {
-      try { dg.finish(); } catch (_) {}
-      dg = null;
-    }
+    if (dg) { try { dg.finish(); } catch (_) {} dg = null; }
     started = false;
+  }
+
+  return { start, stop, sendAudio };
+}
+
+// ============================================================
+//  Engine: Gemini Live — ฟังเสียง + แปลในตัว (ไม่ต้องใช้ Deepgram)
+//  อ่าน inputTranscription = ต้นฉบับ, outputTranscription = คำแปล
+// ============================================================
+function createGeminiLiveEngine({ send, sourceLang, targetLang }) {
+  let gws = null;
+  let started = false;
+  let curInput = '';   // ต้นฉบับสะสมในเทิร์นนี้
+  let curOutput = '';  // คำแปลสะสมในเทิร์นนี้
+
+  const srcName = LANG_NAME[sourceLang];
+  const tgtName = LANG_NAME[targetLang];
+  const systemText =
+    `You are a real-time speech translator for live subtitles. ` +
+    `The speaker is talking in ${srcName}. Translate everything they say into natural, fluent ${tgtName}. ` +
+    `Speak ONLY the ${tgtName} translation — never answer questions, never add commentary, greetings, ` +
+    `or repeat the ${srcName}. Just translate continuously as they speak.`;
+
+  function flushFinal() {
+    if (curInput.trim() || curOutput.trim()) {
+      send({ type: 'final', original: curInput.trim(), translation: curOutput.trim(), source: sourceLang, target: targetLang });
+    }
+    curInput = '';
+    curOutput = '';
+  }
+
+  function start() {
+    if (!GEMINI_API_KEY) {
+      send({ type: 'error', message: 'โหมด gemini-live ต้องตั้งค่า GEMINI_API_KEY' });
+      return;
+    }
+    const url =
+      'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=' +
+      GEMINI_API_KEY;
+    gws = new WebSocket(url);
+
+    gws.on('open', () => {
+      gws.send(JSON.stringify({
+        setup: {
+          model: 'models/' + GEMINI_LIVE_MODEL,
+          generationConfig: { responseModalities: ['AUDIO'] }, // รุ่น live ต้องมี AUDIO (เสียงถูกทิ้ง)
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          systemInstruction: { parts: [{ text: systemText }] },
+        },
+      }));
+    });
+
+    gws.on('message', (data) => {
+      let j;
+      try { j = JSON.parse(data.toString()); } catch (_) { return; }
+
+      if (j.setupComplete) {
+        console.log(`[gemini-live] setup (source=${sourceLang} -> target=${targetLang})`);
+        started = true;
+        send({ type: 'status', state: 'listening' });
+        return;
+      }
+      const sc = j.serverContent;
+      if (!sc) return;
+
+      if (sc.inputTranscription?.text) {
+        curInput += sc.inputTranscription.text;
+        send({ type: 'interim', original: curInput, translation: curOutput || null });
+      }
+      if (sc.outputTranscription?.text) {
+        curOutput += sc.outputTranscription.text;
+        send({ type: 'interim', original: curInput, translation: curOutput });
+      }
+      if (sc.turnComplete) flushFinal();
+    });
+
+    gws.on('error', (e) => {
+      console.error('[gemini-live] error', e.message);
+      send({ type: 'error', message: 'Gemini Live error: ' + e.message });
+    });
+
+    gws.on('close', (code, reason) => {
+      console.log('[gemini-live] closed code=' + code + (reason?.length ? ' ' + reason.toString() : ''));
+      started = false;
+    });
+  }
+
+  function sendAudio(buf) {
+    if (!gws || gws.readyState !== WebSocket.OPEN || !started) return;
+    const b64 = Buffer.from(buf).toString('base64');
+    gws.send(JSON.stringify({
+      realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: b64 } },
+    }));
+  }
+
+  function stop() {
+    started = false;
+    if (gws) { try { gws.close(); } catch (_) {} gws = null; }
+  }
+
+  return { start, stop, sendAudio };
+}
+
+wss.on('connection', (client) => {
+  console.log('[ws] client connected');
+
+  let engine = null;
+  let sourceLang = 'th';
+  let targetLang = 'en';
+
+  function send(obj) {
+    if (client.readyState === client.OPEN) client.send(JSON.stringify(obj));
+  }
+
+  function stopEngine() {
+    if (engine) { engine.stop(); engine = null; }
+  }
+
+  function startEngine() {
+    stopEngine();
+    const opts = { send, sourceLang, targetLang };
+    engine = STT_MODE === 'gemini-live'
+      ? createGeminiLiveEngine(opts)
+      : createDeepgramEngine(opts);
+    engine.start();
   }
 
   client.on('message', (message, isBinary) => {
     if (isBinary) {
-      // ก้อนเสียง PCM 16-bit ส่งต่อให้ Deepgram
-      if (dg && started) {
-        try { dg.send(message); } catch (_) {}
-      }
+      if (engine) engine.sendAudio(message); // ก้อนเสียง PCM 16-bit
       return;
     }
-
-    // ข้อความควบคุม (JSON)
     let msg;
     try { msg = JSON.parse(message.toString()); } catch (_) { return; }
 
     if (msg.type === 'start') {
       sourceLang = msg.source === 'en' ? 'en' : 'th';
       targetLang = sourceLang === 'th' ? 'en' : 'th';
-      stopDeepgram();
-      startDeepgram();
+      startEngine();
     } else if (msg.type === 'stop') {
-      stopDeepgram();
+      stopEngine();
       send({ type: 'status', state: 'stopped' });
     }
   });
 
   client.on('close', () => {
     console.log('[ws] client disconnected');
-    stopDeepgram();
+    stopEngine();
   });
 
-  client.on('error', () => stopDeepgram());
+  client.on('error', () => stopEngine());
 });
 
 server.listen(PORT, () => {

@@ -4,9 +4,15 @@
 ออกแบบมาให้ขึ้นจอใหญ่ๆ สวยๆ สำหรับ **แชร์จอ / OBS / สตรีม** ได้ทันที
 แนวเดียวกับ live.maestra.ai
 
-- **ถอดเสียง:** Deepgram (`nova-2`, รองรับภาษาไทย, latency ต่ำ, streaming)
-- **แปล:** เลือกได้ — MyMemory (ฟรี ไม่ต้องคีย์) / Gemini / Claude / Google Translate
+เลือกได้ **2 โหมด** ผ่าน `STT_MODE` ใน `.env`:
+
+| โหมด | ทำงานยังไง | คีย์ที่ต้องใช้ |
+|---|---|---|
+| **`deepgram`** (ค่าเริ่มต้น) | Deepgram ถอดเสียง (`nova-2`) → แปลด้วย MyMemory/Gemini/Claude/Google | Deepgram + (ทางเลือก) ตัวแปล |
+| **`gemini-live`** | Gemini Live ฟัง+แปลในตัว ก้าวเดียว ไม่ต้องใช้ Deepgram | **Gemini อย่างเดียว** |
+
 - **คีย์ลับอยู่ฝั่งเซิร์ฟเวอร์เท่านั้น** ไม่หลุดไปที่เบราว์เซอร์
+- ทั้งสองโหมดให้คำแปลแบบสตรีม (ขึ้นทีละคำตอนพูด) + ปิดท้ายเป็นประโยคเต็ม
 
 ---
 
@@ -69,8 +75,22 @@ ANTHROPIC_API_KEY=คีย์ที่ได้มา       # Claude (เก่
 ตรวจสอบว่าใช้ตัวไหนอยู่:
 ```bash
 curl http://localhost:3100/healthz
-# เช่น  {"ok":true,"deepgram":true,"translate":true,"translateProvider":"gemini"}
+# เช่น  {"ok":true,"sttMode":"deepgram","deepgram":true,"translateProvider":"gemini"}
 ```
+
+### 3) (ทางเลือก) โหมด `gemini-live` — ใช้ Gemini ตัวเดียวจบ ไม่ต้องมี Deepgram
+
+ถ้าอยากให้ **Gemini ฟังเสียง + แปลในตัว** เลย (เหลือคีย์เดียว) ตั้งใน `.env`:
+```
+STT_MODE=gemini-live
+GEMINI_API_KEY=คีย์ที่ได้มา
+# GEMINI_LIVE_MODEL=gemini-3.1-flash-live-preview   # ค่าเริ่มต้น
+```
+- ✅ ใช้แค่ Gemini key (ฟรี) — ไม่ต้องสมัคร Deepgram
+- ✅ คำแปลไหลแบบสตรีมเหมือนกัน
+- ⚠️ รุ่น Live เป็น **preview** (อาจเปลี่ยน/หายได้) และความแม่นถอดเสียงไทยที่เร็ว/มีนอยส์ Deepgram ยังนิ่งกว่าเล็กน้อย
+
+เช็คว่าเปลี่ยนโหมดแล้ว: `curl http://localhost:3100/healthz` ควรเห็น `"sttMode":"gemini-live"`
 
 ---
 
