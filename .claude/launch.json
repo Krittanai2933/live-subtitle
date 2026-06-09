@@ -1,0 +1,18 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "subtitle",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["start"],
+      "port": 3100
+    },
+    {
+      "name": "frontend",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev", "--prefix", "/Users/kritta/work/rightshift/conference-website/frontend"],
+      "port": 3000,
+      "autoPort": false
+    }
+  ]
+}

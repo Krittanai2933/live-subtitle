@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Subtitle · ไทย ⇄ English</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-theme="dark">
+  <!-- แถบควบคุม (ซ่อนได้ด้วยปุ่ม H หรือปุ่มซ่อน) -->
+  <header id="controls">
+    <div class="brand">🎙️ Live Subtitle</div>
+
+    <div class="control-group">
+      <label>ทิศทาง</label>
+      <div class="seg" id="dir">
+        <button data-source="th" class="active">ไทย → EN</button>
+        <button data-source="en">EN → ไทย</button>
+      </div>
+    </div>
+
+    <div class="control-group">
+      <button id="toggle" class="primary">▶ เริ่มฟัง</button>
+    </div>
+
+    <div class="control-group">
+      <label>ขนาดตัวอักษร</label>
+      <div class="seg">
+        <button id="fontDown">A−</button>
+        <button id="fontUp">A＋</button>
+      </div>
+    </div>
+
+    <div class="control-group">
+      <label>พื้นหลัง</label>
+      <div class="seg" id="theme">
+        <button data-theme="dark" class="active">ดำ</button>
+        <button data-theme="light">ขาว</button>
+        <button data-theme="green">เขียว</button>
+      </div>
+    </div>
+
+    <div class="control-group right">
+      <button id="hide">⤢ ซ่อนแถบ (H)</button>
+      <span id="status" class="status idle">พร้อม</span>
+    </div>
+  </header>
+
+  <!-- พื้นที่ซับไตเติล -->
+  <main id="stage">
+    <div id="captions">
+      <div class="hint" id="hint">
+        กดปุ่ม <b>▶ เริ่มฟัง</b> แล้วอนุญาตให้ใช้ไมโครโฟน<br />
+        คำพูดจะขึ้นซับและแปลแบบเรียลไทม์ทันที
+      </div>
+    </div>
+  </main>
+
+  <!-- ปุ่มลอยตอนซ่อนแถบ -->
+  <button id="showBar" title="แสดงแถบควบคุม">⚙</button>
+
+  <script src="app.js"></script>
+</body>
+</html>
